@@ -30,11 +30,15 @@
         "@types/node": "^26.6.6",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
+        "@vitejs/plugin-legacy": "^8.2.5",
         "@vitejs/plugin-react": "^6.3.0",
+        "acorn": "^8.19.0",
         "electron": "45.3.2",
         "electron-builder": "26.18.1",
+        "puppeteer-core": "^24.43.1",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
+        "terser": "^5.51.4",
         "typescript": "^7.0.2",
         "vite": "^8.3.8"
     },
@@ -87,6 +91,7 @@
         "@codemirror/language": "^6.13.1",
         "@codemirror/search": "^6.7.2",
         "@codemirror/state": "^6.7.6",
-        "@codemirror/view": "^6.43.15"
+        "@codemirror/view": "^6.43.15",
+        "resize-observer-polyfill": "^1.5.1"
     }
 }

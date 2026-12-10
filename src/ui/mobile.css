@@ -1,0 +1,166 @@
+/*
+ * Phone / small-window layout for the WebView shell.
+ *
+ * The desktop UI is three side-by-side panes plus a bottom terminal, which does not fit a
+ * phone. This file only overrides the layout at <= 860px: the panes become a vertical,
+ * scrollable stack, the splitters disappear, and an open panel drawer covers the screen.
+ * Every rule is inside the media query, so the desktop window is untouched.
+ */
+
+@media (max-width: 860px) {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+  }
+
+  .app {
+    height: 100%;
+  }
+
+  /* One horizontally scrollable toolbar row instead of five wrapped rows. */
+  .toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 4px 6px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .toolbar > * {
+    flex: 0 0 auto;
+  }
+
+  .toolbar .sep {
+    flex: 0 0 1px;
+  }
+
+  .toolbar .doc {
+    white-space: nowrap;
+  }
+
+  button,
+  select,
+  input {
+    touch-action: manipulation;
+  }
+
+  .tabbar {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Vertical stack; the whole stack scrolls, each pane keeps a usable height.
+     `.mainrow` holds the grid `.main` (three panes) and the optional drawer. */
+  .mainrow {
+    overflow-x: hidden;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mainrow > .main {
+    display: flex !important;
+    flex-direction: column;
+    /* `.mainrow` is still a row flexbox here, so the main column has to be pinned to the
+       viewport width; `flex-basis: auto` would size it to its content and overflow. */
+    flex: 0 0 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow: visible;
+    min-height: 0;
+  }
+
+  .main > .splitter {
+    display: none !important;
+  }
+
+  .main > .pane {
+    flex: 0 0 auto !important;
+    width: 100%;
+    height: 46vh;
+    min-height: 220px;
+  }
+
+  /* An open panel drawer is a full-screen layer, independent of the scroll position. */
+  .mainrow > .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 950;
+    width: 100%;
+    min-width: 0 !important;
+    flex: 1 1 auto !important;
+    background: #1f1f1f;
+  }
+
+  .mainrow > .drawer .drawerbody {
+    padding: 8px;
+  }
+
+  .terminal {
+    flex: 0 0 auto !important;
+    height: 30vh !important;
+    max-height: 40% !important;
+  }
+
+  .docview {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .cm-editor {
+    font-size: 13px;
+  }
+
+  /* Block layout so the long pane title can wrap; the tool row drops to its own line. */
+  .pane h3 {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: block;
+    padding: 4px 8px;
+    font-size: 11px;
+    letter-spacing: 0;
+    line-height: 1.45;
+    overflow-wrap: break-word;
+  }
+
+  .pane h3 .tools {
+    float: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-top: 3px;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .pane h3 .tools label {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  /* Old WebViews ignore `inset`; spell the offsets out. */
+  .nx.pmax {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+  }
+}
+
+@media (max-width: 860px) and (orientation: landscape) {
+  .main > .pane {
+    height: 72vh;
+    min-height: 180px;
+  }
+
+  .terminal {
+    height: 46vh !important;
+  }
+}

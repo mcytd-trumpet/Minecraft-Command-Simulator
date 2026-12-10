@@ -1,7 +1,111 @@
 <!doctype html>
 <html lang="en">
   <head>
+    <script>
+      /* Old Android WebViews (Chrome 61-97) have no structuredClone; the engine clones block
+         data on every setBlockData call, so the UI dies before the first frame without this.
+         Kept as ES5 and inline so it runs before any module chunk. */
+      (function () {
+        if (typeof window.structuredClone === 'function') return;
+        function clone(value, seen) {
+          if (value === null || typeof value !== 'object') return value;
+          if (value instanceof Date) return new Date(value.getTime());
+          if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+          if (value instanceof ArrayBuffer) return value.slice(0);
+          if (value instanceof DataView) return new DataView(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+          if (ArrayBuffer.isView(value)) return new value.constructor(value);
+          if (seen.indexOf(value) >= 0) return seen[seen.indexOf(value) + 1];
+          var out;
+          if (Array.isArray(value)) {
+            out = [];
+            seen.push(value, out);
+            for (var i = 0; i < value.length; i++) out.push(clone(value[i], seen));
+            return out;
+          }
+          if (typeof Map !== 'undefined' && value instanceof Map) {
+            out = new Map();
+            seen.push(value, out);
+            value.forEach(function (v, k) { out.set(clone(k, seen), clone(v, seen)); });
+            return out;
+          }
+          if (typeof Set !== 'undefined' && value instanceof Set) {
+            out = new Set();
+            seen.push(value, out);
+            value.forEach(function (v) { out.add(clone(v, seen)); });
+            return out;
+          }
+          out = {};
+          seen.push(value, out);
+          for (var key in value) if (Object.prototype.hasOwnProperty.call(value, key)) out[key] = clone(value[key], seen);
+          return out;
+        }
+        window.structuredClone = function (value) { return clone(value, []); };
+      })();
+    </script>
+    <script>
+      /* Second half of the old-WebView shim: platform helpers Chrome 61-85 do not have and
+         that CodeMirror / the UI call unconditionally. ES5 on purpose. */
+      (function () {
+        if (!Object.hasOwn) {
+          Object.hasOwn = function (obj, key) {
+            return Object.prototype.hasOwnProperty.call(obj, key);
+          };
+        }
+        function at(n) {
+          var len = this.length >>> 0;
+          var k = Math.trunc(Number(n)) || 0;
+          if (k < 0) k += len;
+          if (this.charAt) return k < 0 || k >= len ? undefined : this.charAt(k);
+          return k < 0 || k >= len ? undefined : this[k];
+        }
+        if (!Array.prototype.at) {
+          Object.defineProperty(Array.prototype, 'at', { value: at, writable: true, configurable: true });
+        }
+        if (!String.prototype.at) {
+          Object.defineProperty(String.prototype, 'at', { value: at, writable: true, configurable: true });
+        }
+        if (!String.prototype.replaceAll) {
+          String.prototype.replaceAll = function (search, replacement) {
+            if (search instanceof RegExp) {
+              if (!search.global) throw new TypeError('replaceAll requires a global RegExp');
+              return this.replace(search, replacement);
+            }
+            var find = String(search);
+            var parts = this.split(find);
+            if (typeof replacement !== 'function') return parts.join(String(replacement));
+            var out = parts[0];
+            for (var i = 1; i < parts.length; i++) out += String(replacement(find, 0, this)) + parts[i];
+            return out;
+          };
+        }
+        function toNodes(args) {
+          var out = [];
+          for (var i = 0; i < args.length; i++) {
+            var v = args[i];
+            out.push(v && v.nodeType ? v : document.createTextNode(String(v)));
+          }
+          return out;
+        }
+        function replaceChildren() {
+          while (this.firstChild) this.removeChild(this.firstChild);
+          var nodes = toNodes(arguments);
+          for (var i = 0; i < nodes.length; i++) this.appendChild(nodes[i]);
+        }
+        var protos = [
+          typeof Element !== 'undefined' ? Element.prototype : null,
+          typeof Document !== 'undefined' ? Document.prototype : null,
+          typeof DocumentFragment !== 'undefined' ? DocumentFragment.prototype : null
+        ];
+        for (var p2 = 0; p2 < protos.length; p2++) {
+          if (protos[p2] && !protos[p2].replaceChildren) {
+            Object.defineProperty(protos[p2], 'replaceChildren', { value: replaceChildren, writable: true, configurable: true });
+          }
+        }
+      })();
+    </script>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1e1e1e" />
     <title>MC Command Simulator</title>
   </head>
   <body>

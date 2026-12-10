@@ -46,7 +46,12 @@ function wrapPlayAnimation(command: string, width: number, indent: string): stri
   if (open < 0 || close <= open) return [command];
   const head = command.slice(0, open + 1);
   const tail = command.slice(close);
-  const pieces = command.slice(open + 1, close).split(/(?<=;)/).map((p) => p.trim()).filter(Boolean);
+  // Split on ';' and re-attach it, instead of a lookbehind split: the WebView bundle has to
+  // stay free of lookbehind assertions, which only exist from Chrome 62 on.
+  const inner = command.slice(open + 1, close).split(';');
+  const pieces = inner
+    .map((p, i) => (i === inner.length - 1 ? p.trim() : `${p.trim()};`))
+    .filter(Boolean);
   if (pieces.length < 2) return [command];
   const lead = command.slice(0, command.length - command.trimStart().length);
   const lines: string[] = [];

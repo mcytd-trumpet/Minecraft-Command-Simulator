@@ -51,3 +51,10 @@ scripts/inject-chain-into-nc.py
 scripts/make_chain.py
 scripts/decrypt-capture.mjs
 scripts/nc-gdb/
+
+# Android build output / local SDK path
+.gradle/
+build/
+app/build/
+local.properties
+dist-android/

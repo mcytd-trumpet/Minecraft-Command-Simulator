@@ -92,7 +92,7 @@ function entityNbt(e: SavedEntity, origin: Vec3, uid: number): Nbt {
     Pos: list(5, e.pos.map((n, i) => float(n + origin[i]))),
     Rotation: list(5, [float(e.rot[0]), float(e.rot[1])]),
     Tags: list(8, e.tags.map((t) => string(t))),
-    UniqueID: long(-4294967296n + BigInt(uid)),
+    UniqueID: long(-4294967296 + uid),
   };
   if (e.name) {
     v.CustomName = string(e.name);
