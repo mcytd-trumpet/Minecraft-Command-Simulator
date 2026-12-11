@@ -16,6 +16,8 @@ export interface ImporterStatus {
   consented: boolean;
   /** 风控冷却还剩多少毫秒（0 = 没有冷却）。 */
   riskRemainingMs: number;
+  /** 非空表示当前平台根本没有导入器（例如安卓壳里没有 Node 子进程），内容即原因。 */
+  unsupported?: string;
 }
 
 export interface ImporterRequest {

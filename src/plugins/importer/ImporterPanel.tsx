@@ -79,6 +79,18 @@ export function ImporterPanel() {
 
   if (!api) return <div className="muted">Desktop only</div>;
 
+  // 平台根本没有导入器（安卓壳里没有 Node 子进程和设备密钥）：把原因说清楚，
+  // 不要渲染"打开导入器"——点了它只会拿到 consented:false，看上去像按钮坏了。
+  if (status?.unsupported) {
+    return (
+      <div className="nx">
+        <div className="nxhead">{t('importer.unsupportedTitle')}</div>
+        <div className="muted">{t('importer.unsupportedBody')}</div>
+        <div className="nxrow muted">{t('importer.unsupportedCode', { code: status.unsupported })}</div>
+      </div>
+    );
+  }
+
   if (status && (!status.enabled || !status.consented)) {
     return (
       <div className="nx">

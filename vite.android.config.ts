@@ -32,6 +32,39 @@ const csp: Plugin = {
     transformIndexHtml: (html) => html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`),
 };
 
+/**
+ * Drop plugin-legacy's "am I really a modern browser?" probe from the modern chunks.
+ *
+ * The probe is injected at the top of every modern chunk as a static import of a `data:`
+ * module that throws when `import.meta.resolve` is missing. That is true for Chrome 80-104
+ * (Android 10/11 system WebView, and every ROM that never updated past it), so the module
+ * chunk dies before the first line of app code and the page stays white — while the very
+ * same WebView happily runs the ES2015 chunk. Chrome < 61 still ignores module scripts
+ * entirely and takes the `nomodule` bundle, so the probe buys nothing here.
+ */
+const stripLegacyGuard: Plugin = {
+    name: 'android-strip-legacy-guard',
+    apply: 'build',
+    enforce: 'post',
+    transformIndexHtml: {
+        order: 'post',
+        handler(html) {
+            return html.replace(
+                /<script type="module">import'data:text\/javascript,[\s\S]*?window\.__vite_is_modern_browser=true<\/script>/,
+                '<script type="module">window.__vite_is_modern_browser=true</script>',
+            );
+        },
+    },
+    generateBundle(_options, bundle) {
+        for (const chunk of Object.values(bundle)) {
+            if (chunk.type !== 'chunk' || !chunk.code.includes('__vite_legacy_guard')) continue;
+            chunk.code = chunk.code
+                .replace(/import\s*'data:text\/javascript,[^']*'/g, 'void 0')
+                .replace(/import\("data:text\/javascript,[^"]*"\)/g, 'Promise.resolve()');
+        }
+    },
+};
+
 export default defineConfig({
     base: './',
     plugins: [
@@ -45,6 +78,7 @@ export default defineConfig({
             modernPolyfills: true,
             renderLegacyChunks: true,
         }),
+        stripLegacyGuard,
     ],
     build: {
         outDir: 'dist-android',
