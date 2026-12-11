@@ -263,6 +263,13 @@ function installNativeApi(bridge: NativeBridge): DesktopApi {
         };
     }
 
+    function mapPack(raw: unknown): PackStatus {
+        const p = (raw ?? {}) as { path?: string; ok?: boolean; name?: string; version?: string; minEngine?: string; error?: string };
+        const path = p.path ?? '';
+        if (p.ok) return { path, ok: true, name: p.name ?? '', version: p.version ?? '', minEngine: p.minEngine ?? '' };
+        return { path, ok: false, error: p.error ?? '资源包不可用' };
+    }
+
     const api: DesktopApi = {
         async version() {
             if (info.version) return info.version;
@@ -313,16 +320,18 @@ function installNativeApi(bridge: NativeBridge): DesktopApi {
             throw new Error('这个安卓版本不支持导出 BDX；可以先导出 .mcstructure。');
         },
         async packGet() {
-            return { path: '', ok: false, error: '安卓版暂不支持资源包文件夹' } as PackStatus;
+            return mapPack(await call('pack.get'));
         },
         async packChoose() {
-            return { path: '', ok: false, error: '安卓版暂不支持资源包文件夹' } as PackStatus;
+            return mapPack(await call('pack.choose', {}, 300000));
         },
-        async packList() {
-            return [];
+        async packList(dir: string) {
+            const r = await call<{ files?: string[] }>('pack.list', { dir });
+            return r?.files ?? [];
         },
-        async packRead() {
-            return null;
+        async packRead(rel: string, kind?: 'text' | 'base64') {
+            const r = await call<{ data?: string } | null>('pack.read', { rel, kind: kind ?? 'text' });
+            return r?.data ?? null;
         },
         async aiGetSettings() {
             return mapSettings(await call('ai.settings.get'));

@@ -71,6 +71,11 @@ public final class Bridge {
     private static final int KIND_CREATE_TEXT = 4;
     private static final int KIND_CREATE_BYTES = 5;
     private static final int KIND_EXPORT_FOLDER = 6;
+    private static final int KIND_PACK_TREE = 7;
+
+    /** Files a usable Bedrock resource pack must contain; mirrors electron/lib.cjs validatePack(). */
+    private static final String[] PACK_FILES = {"manifest.json", "blocks.json", "textures/terrain_texture.json"};
+    private static final String PREF_PACK_URI = "pack.uri";
 
     private final Activity activity;
     private final WebView webView;
@@ -225,6 +230,21 @@ public final class Bridge {
                     }
                 }
                 launchExportFolder(id, files);
+                return;
+            }
+            case "pack.get":
+                result(id, packStatus(savedPackUri()));
+                return;
+            case "pack.choose":
+                launchPackChoose(id);
+                return;
+            case "pack.list": {
+                result(id, obj("files", listPack(args.optString("dir", ""))));
+                return;
+            }
+            case "pack.read": {
+                String data = readPack(args.optString("rel", ""), args.optString("kind", "text"));
+                result(id, data == null ? null : obj("data", data));
                 return;
             }
             case "app.choose":
@@ -450,6 +470,12 @@ public final class Bridge {
                 case KIND_EXPORT_FOLDER:
                     exportFolder(request, uri);
                     break;
+                case KIND_PACK_TREE: {
+                    persistPermission(uri);
+                    prefs.edit().putString(PREF_PACK_URI, uri.toString()).apply();
+                    result(request.id, packStatus(uri));
+                    break;
+                }
                 default:
                     fail(request.id, "Unknown request");
             }
@@ -637,6 +663,180 @@ public final class Bridge {
         String label = displayName(treeUri);
         if (label == null || label.isEmpty()) label = "export";
         result(request.id, obj("path", label));
+    }
+
+    // ------------------------------------------------------------------ resource pack
+
+    /*
+     * The renderer reads a resource pack through list/read calls only; on the desktop those go to
+     * fs, here they go through the SAF tree the user picked. That is the point of the bridge: the
+     * page never needs a filesystem API, so an old WebView (which has no File System Access API)
+     * still gets textures.
+     */
+
+    private void launchPackChoose(int id) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        startForResult(intent, new Pending(id, KIND_PACK_TREE));
+    }
+
+    private Uri savedPackUri() {
+        String raw = prefs.getString(PREF_PACK_URI, "");
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            return Uri.parse(raw);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private DocumentFile packRoot(Uri uri) {
+        if (uri == null) return null;
+        try {
+            return DocumentFile.fromTreeUri(activity, uri);
+        } catch (Exception e) {
+            Log.w(TAG, "cannot open the pack tree", e);
+            return null;
+        }
+    }
+
+    /** The same checks as electron/lib.cjs validatePack(), reported as a PackStatus. */
+    private JSONObject packStatus(Uri treeUri) {
+        JSONObject out = obj("path", treeUri == null ? "" : treeUri.toString());
+        if (treeUri == null) return putPack(out, false, "还没有选择资源包文件夹");
+        DocumentFile root = packRoot(treeUri);
+        if (root == null || !root.isDirectory()) return putPack(out, false, "这个文件夹已经不可用，请重新选择");
+
+        List<String> missing = new ArrayList<>();
+        for (String rel : PACK_FILES) {
+            if (findIn(root, rel) == null) missing.add(rel);
+        }
+        if (!missing.isEmpty()) {
+            StringBuilder names = new StringBuilder();
+            for (String name : missing) {
+                if (names.length() > 0) names.append(", ");
+                names.append(name);
+            }
+            return putPack(out, false, "不是基岩版资源包：缺少 " + names);
+        }
+
+        JSONObject manifest;
+        try {
+            manifest = new JSONObject(lenientJson(readText(findIn(root, "manifest.json").getUri()).content));
+        } catch (Exception e) {
+            return putPack(out, false, "manifest.json 无法解析：" + message(e));
+        }
+
+        boolean hasResources = false;
+        JSONArray modules = manifest.optJSONArray("modules");
+        for (int i = 0; modules != null && i < modules.length(); i++) {
+            JSONObject module = modules.optJSONObject(i);
+            if (module != null && "resources".equals(module.optString("type"))) {
+                hasResources = true;
+                break;
+            }
+        }
+        if (!hasResources) return putPack(out, false, "manifest.json 里没有 resources 模块（这是行为包吧？）");
+
+        JSONObject header = manifest.optJSONObject("header");
+        String name = header == null ? "" : header.optString("name", "");
+        if (name.isEmpty()) name = root.getName() == null ? "pack" : root.getName();
+        try {
+            out.put("ok", true);
+            out.put("name", name);
+            out.put("version", header == null ? "" : joinVersion(header.optJSONArray("version")));
+            out.put("minEngine", header == null ? "" : joinVersion(header.optJSONArray("min_engine_version")));
+        } catch (JSONException ignored) {
+            // only the three strings above; a failure leaves the status empty, which reads as "no pack"
+        }
+        return out;
+    }
+
+    private static JSONObject putPack(JSONObject out, boolean ok, String error) {
+        try {
+            out.put("ok", ok);
+            if (!ok) out.put("error", error);
+        } catch (JSONException ignored) {
+            // see above
+        }
+        return out;
+    }
+
+    /** Walks `rel` inside the tree; null when a segment is missing or the path leaves the pack. */
+    private DocumentFile findIn(DocumentFile root, String rel) {
+        if (root == null || rel == null || rel.isEmpty()) return null;
+        DocumentFile current = root;
+        for (String segment : rel.split("/")) {
+            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) return null;
+            DocumentFile next = current.findFile(segment);
+            if (next == null) return null;
+            current = next;
+        }
+        return current;
+    }
+
+    private JSONArray listPack(String dir) {
+        JSONArray out = new JSONArray();
+        DocumentFile root = packRoot(savedPackUri());
+        DocumentFile target = dir == null || dir.isEmpty() ? root : findIn(root, dir);
+        if (target == null || !target.isDirectory()) return out;
+        for (DocumentFile file : target.listFiles()) {
+            String name = file.getName();
+            if (file.isFile() && name != null) out.put(name);
+        }
+        return out;
+    }
+
+    private String readPack(String rel, String kind) {
+        if (rel == null || rel.isEmpty()) return null;
+        DocumentFile file = findIn(packRoot(savedPackUri()), rel);
+        if (file == null || !file.isFile()) return null;
+        try {
+            byte[] bytes = readBytes(file.getUri());
+            return "base64".equals(kind)
+                    ? Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    : new String(bytes, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            Log.w(TAG, "cannot read pack file: " + rel, e);
+            return null;
+        }
+    }
+
+    /** Drops // and block comments and trailing commas; resource pack JSONs use both. */
+    private static String lenientJson(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int i = !text.isEmpty() && text.charAt(0) == '\uFEFF' ? 1 : 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '"') {
+                int j = i + 1;
+                while (j < text.length() && text.charAt(j) != '"') j += text.charAt(j) == '\\' ? 2 : 1;
+                int end = Math.min(j + 1, text.length());
+                out.append(text, i, end);
+                i = end;
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
+                while (i < text.length() && text.charAt(i) != '\n') i++;
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
+                int end = text.indexOf("*/", i + 2);
+                i = end < 0 ? text.length() : end + 2;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString().replaceAll(",(\\s*[}\\]])", "$1");
+    }
+
+    private static String joinVersion(JSONArray parts) {
+        if (parts == null || parts.length() == 0) return "";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < parts.length(); i++) {
+            if (i > 0) out.append('.');
+            out.append(parts.optInt(i));
+        }
+        return out.toString();
     }
 
     private static String mimeFor(String name) {

@@ -20,17 +20,35 @@
     height: 100%;
   }
 
-  /* One horizontally scrollable toolbar row instead of five wrapped rows. */
+  /* Wrapped rows, never a horizontal scroller.
+     A scroller (or a row the column flexbox may shrink) lets the buttons overflow their box,
+     and the tab bar under them then takes the touch: the button is visible but tapping it
+     does nothing. Wrapping keeps every row inside the box, so hit-testing stays correct on
+     old WebViews. `flex: none` stops the column flexbox from squeezing the row. */
   .toolbar {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
+    flex: none;
+    flex-wrap: wrap;
+    overflow: visible;
+    gap: 4px;
     padding: 4px 6px;
-    -webkit-overflow-scrolling: touch;
+    -webkit-overflow-scrolling: auto;
   }
 
   .toolbar > * {
     flex: 0 0 auto;
+  }
+
+  .toolbar button,
+  .toolbar select {
+    padding: 2px 5px;
+    font-size: 11px;
+  }
+
+  .toolbar .doc {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .toolbar .sep {
