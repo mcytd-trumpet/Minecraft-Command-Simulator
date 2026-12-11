@@ -79,6 +79,7 @@ private fun CommandBar(
     val colors = LocalMCSim.current
     var chainMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
+    var pluginMenu by remember { mutableStateOf(false) }
     val chainLabel = state.selectedChain ?: "全部链 (${state.chains.size})"
 
     Column(Modifier.fillMaxWidth().background(colors.panel)) {
@@ -124,8 +125,29 @@ private fun CommandBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Panel.values().forEach { p ->
+            Panel.values().filter { it != Panel.Plugin }.forEach { p ->
                 ToolButton(p.label, { state.showPanel(p) }, active = state.panel == p)
+            }
+            Box {
+                ToolButton(
+                    (state.pluginTitle.takeIf { state.pluginId != null }?.let { "插件 · $it" } ?: "插件") + " ▾",
+                    { pluginMenu = true },
+                    active = state.pluginId != null,
+                )
+                DropdownMenu(expanded = pluginMenu, onDismissRequest = { pluginMenu = false }) {
+                    PLUGINS.forEach { (id, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                state.openPlugin(id)
+                                pluginMenu = false
+                            },
+                        )
+                    }
+                    if (state.pluginId != null) {
+                        DropdownMenuItem(text = { Text("关闭插件面板") }, onClick = { state.closePlugin(); pluginMenu = false })
+                    }
+                }
             }
             Spacer(Modifier.width(8.dp))
             ToolButton("打开", onOpen)
@@ -134,6 +156,20 @@ private fun CommandBar(
         }
     }
 }
+
+/** 和引擎侧 `panelList()` 一致；标题用中文，id 保持稳定。 */
+private val PLUGINS = listOf(
+    "chains" to "命令方块",
+    "particles" to "粒子",
+    "nxtree" to "nx 树",
+    "fmbe" to "FMBE",
+    "sdbe" to "SDBE",
+    "scoreboard" to "记分板",
+    "structures" to "结构",
+    "tests" to "测试",
+    "profile" to "性能",
+    "importer" to "导入器",
+)
 
 /** 播放速度在这些值之间循环，省掉一个滑杆。 */
 private fun nextTps(current: Int): Int = when (current) {
@@ -176,6 +212,14 @@ private fun PanelBar(state: AppState, wide: Boolean) {
 
 @Composable
 private fun WideBody(state: AppState) {
+    if (state.pluginId != null) {
+        Row(Modifier.fillMaxSize()) {
+            ScriptPane(state, Modifier.weight(1.6f).fillMaxHeight())
+            VDivider()
+            PluginPane(state, Modifier.weight(2.4f).fillMaxHeight())
+        }
+        return
+    }
     Row(Modifier.fillMaxSize()) {
         ScriptPane(state, Modifier.weight(2.1f).fillMaxHeight())
         VDivider()
@@ -224,6 +268,7 @@ private fun NarrowBody(state: AppState, onOpenClassic: () -> Unit) {
             SectionTitle("聊天 / 终端")
             ConsolePanel(state.logs, state::command, Modifier.weight(1f))
         }
+        Panel.Plugin -> PluginPane(state, Modifier.fillMaxSize())
         Panel.Settings -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             SettingsPanel(
                 theme = state.theme,

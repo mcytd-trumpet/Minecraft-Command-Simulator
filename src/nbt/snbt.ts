@@ -93,7 +93,7 @@ class Parser {
       switch (m[2].toLowerCase()) {
         case 'b': return { t: 'byte', v };
         case 's': return { t: 'short', v };
-        case 'l': return { t: 'long', v: BigInt(m[1]) };
+        case 'l': return { t: 'long', v: Number(m[1]) };
         case 'f': return { t: 'float', v };
         case 'd': return { t: 'double', v };
         default: return /^-?\d+$/.test(m[1]) ? { t: 'int', v } : { t: 'double', v };
@@ -128,14 +128,14 @@ class Parser {
     const arr = /^\s*([BIL]);/.exec(this.text.slice(this.at));
     if (arr) {
       this.at += arr[0].length;
-      const items: bigint[] = [];
+      const items: number[] = [];
       if (this.peek() !== ']') {
         for (;;) {
           this.ws();
           const m = /^-?\d+[bBlL]?/.exec(this.text.slice(this.at));
           if (!m) this.fail('expected a whole number');
           this.at += m[0].length;
-          items.push(BigInt(m[0].replace(/[bBlL]$/, '')));
+          items.push(Number(m[0].replace(/[bBlL]$/, '')));
           const c = this.peek();
           if (c === ']') break;
           this.eat(',');

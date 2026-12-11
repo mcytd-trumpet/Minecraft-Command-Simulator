@@ -2,6 +2,7 @@ package com.guantou.mcsim.nativeui
 
 import android.content.Intent
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.guantou.mcsim.MainActivity
 import com.guantou.mcsim.nativeui.engine.Engine
 import com.guantou.mcsim.nativeui.model.AppState
+import com.guantou.mcsim.nativeui.model.PluginSave
 import com.guantou.mcsim.nativeui.ui.MCSimApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -49,6 +51,7 @@ class NativeActivity : ComponentActivity() {
             LaunchedEffect(Unit) { state.boot() }
 
             var pendingExport by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+            var pendingPluginSave by remember { mutableStateOf<PluginSave?>(null) }
 
             fun writeTo(uri: Uri, text: String) {
                 scope.launch {
@@ -87,6 +90,59 @@ class NativeActivity : ComponentActivity() {
                         writeTo(uri, pendingExport.first().second)
                         pendingExport = emptyList()
                     }
+                }
+            }
+
+            /* ---------------------------------------------------- 插件面板的文件 */
+
+            val pluginOpen = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri == null) {
+                    state.say("没有选择文件")
+                } else {
+                    scope.launch {
+                        val r = runCatching {
+                            withContext(Dispatchers.IO) {
+                                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                    ?: throw IOException("读不到 $uri")
+                                val name = DocumentFile.fromSingleUri(this@NativeActivity, uri)?.name ?: "structure.bdx"
+                                name to Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            }
+                        }
+                        r.onSuccess { (name, b64) -> state.pluginImported(name, b64) }
+                            .onFailure { state.say("打开失败：${it.message}") }
+                    }
+                }
+            }
+
+            val pluginSaveDoc = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+                val save = pendingPluginSave
+                if (uri != null && save != null) {
+                    scope.launch {
+                        val r = runCatching {
+                            withContext(Dispatchers.IO) {
+                                val bytes = Base64.decode(save.base64, Base64.DEFAULT)
+                                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                                    ?: throw IOException("写不进 $uri")
+                            }
+                        }
+                        state.say(if (r.isSuccess) "已保存 ${save.name}" else "保存失败：${r.exceptionOrNull()?.message}")
+                        pendingPluginSave = null
+                        state.pluginClearSave()
+                    }
+                } else {
+                    pendingPluginSave = null
+                    state.pluginClearSave()
+                }
+            }
+
+            LaunchedEffect(state.pluginOpenTick) {
+                if (state.pluginOpenTick > 0) pluginOpen.launch(arrayOf("*/*"))
+            }
+
+            LaunchedEffect(state.pluginSave) {
+                state.pluginSave?.let { save ->
+                    pendingPluginSave = save
+                    pluginSaveDoc.launch(save.name)
                 }
             }
 

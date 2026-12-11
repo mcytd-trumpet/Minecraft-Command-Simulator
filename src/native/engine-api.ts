@@ -19,6 +19,7 @@ import type { SimEvent } from '../engine/types.ts';
 import { exportCommands, exportFunctionFiles, exportManifest } from '../export.ts';
 import { runTests } from '../engine/testrun.ts';
 import { formatEvent } from '../eventlog.ts';
+import { bindPanelContext, panelAct, panelList, panelView } from './panels/index.ts';
 
 /* ------------------------------------------------------------------ QuickJS polyfills */
 
@@ -73,6 +74,59 @@ if (typeof g.performance?.now !== 'function') {
     g.performance = { now: () => Date.now() - origin };
 }
 
+/**
+ * QuickJS 也没有 TextEncoder/TextDecoder，而 BDX 与 .mcstructure 的写出全走它。
+ * 只实现 UTF-8 这一条路径，够用且不引依赖。
+ */
+const tg = globalThis as unknown as {
+    TextEncoder?: new () => { encode(input?: string): Uint8Array };
+    TextDecoder?: new (label?: string) => { decode(input?: ArrayBufferView): string };
+};
+if (typeof tg.TextEncoder !== 'function') {
+    tg.TextEncoder = class {
+        encode(input = ''): Uint8Array {
+            const out: number[] = [];
+            for (let i = 0; i < input.length; i++) {
+                let c = input.charCodeAt(i);
+                if (c >= 0xd800 && c <= 0xdbff && i + 1 < input.length) {
+                    const d = input.charCodeAt(i + 1);
+                    if (d >= 0xdc00 && d <= 0xdfff) {
+                        c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+                        i++;
+                    }
+                }
+                if (c < 0x80) out.push(c);
+                else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+                else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+                else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+            }
+            return new Uint8Array(out);
+        }
+    };
+}
+if (typeof tg.TextDecoder !== 'function') {
+    tg.TextDecoder = class {
+        decode(input?: ArrayBufferView): string {
+            if (!input) return '';
+            const bytes = input instanceof Uint8Array ? input : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+            let out = '';
+            for (let i = 0; i < bytes.length; ) {
+                const b = bytes[i++];
+                let c: number;
+                if (b < 0x80) c = b;
+                else if (b < 0xe0) c = ((b & 31) << 6) | (bytes[i++] & 63);
+                else if (b < 0xf0) c = ((b & 15) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63);
+                else c = ((b & 7) << 18) | ((bytes[i++] & 63) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63);
+                if (c > 0xffff) {
+                    c -= 0x10000;
+                    out += String.fromCharCode(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
+                } else out += String.fromCharCode(c);
+            }
+            return out;
+        }
+    };
+}
+
 interface LoadResult {
     ok: boolean;
     /** 引擎的诊断没有 severity：解析错误、声明检查和指令检查混在一起，都是"编辑器会划线"的问题。 */
@@ -96,6 +150,7 @@ class Engine {
             const d = diagnose(text);
             result = d.program;
             this.sim = new Simulation(result);
+            bindPanelContext(this.sim, () => (this.sim ? new Simulation(this.sim.program) : null));
             const out: LoadResult = {
                 ...this.describe(d.all, result),
                 world: snapshot(this.sim),
@@ -205,7 +260,33 @@ class Engine {
         if (!this.sim) return JSON.stringify({ error: 'no script loaded' });
         this.sim.reset();
         this.seenEvents = 0;
+        bindPanelContext(this.sim, () => (this.sim ? new Simulation(this.sim.program) : null));
         return this.state();
+    }
+
+    /** 面板清单：Kotlin 侧的下拉菜单直接读这个。 */
+    panels(): string {
+        return JSON.stringify({ panels: panelList() });
+    }
+
+    /**
+     * 插件面板：`view` 只描述，`act` 执行一个按钮/拖拽。面板的业务逻辑全在这里，
+     * Kotlin 拿到的是要画的 block 列表和可选的插入文本/保存文件请求。
+     */
+    panel(id: string, action: string, form: Record<string, unknown>, data: unknown): string {
+        const flat: Record<string, string> = {};
+        for (const [k, v] of Object.entries(form ?? {})) {
+            if (v === null || v === undefined) continue;
+            flat[k] = typeof v === 'string' ? v : String(v);
+        }
+        try {
+            const reply = action ? panelAct(id, action, flat, (data ?? undefined) as Record<string, unknown> | undefined) : panelView(id, flat);
+            return JSON.stringify(reply);
+        } catch (e) {
+            return JSON.stringify({
+                view: { id, title: id, blocks: [{ kind: 'note', tone: 'bad', text: e instanceof Error ? e.message : String(e) }] },
+            });
+        }
     }
 
     activate(chain: string | null): string {
@@ -349,6 +430,10 @@ const engine = new Engine();
                 return engine.tests();
             case 'outline':
                 return engine.outline();
+            case 'panels':
+                return engine.panels();
+            case 'panel':
+                return engine.panel(str('id'), str('action'), (a.form ?? {}) as Record<string, unknown>, a.data);
             default:
                 return JSON.stringify({ error: `unknown method ${method}` });
         }

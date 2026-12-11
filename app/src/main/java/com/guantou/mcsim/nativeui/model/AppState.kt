@@ -25,6 +25,7 @@ enum class Panel(val label: String) {
     Log("日志"),
     Console("控制台"),
     Settings("设置"),
+    Plugin("插件"),
 }
 
 /**
@@ -79,6 +80,28 @@ class AppState(
         private set
     var engineReady by mutableStateOf(false)
         private set
+
+    /* ---------------------------------------------------------------- 插件面板 */
+
+    var pluginId by mutableStateOf<String?>(null)
+        private set
+    var pluginTitle by mutableStateOf("")
+        private set
+    var pluginBlocks by mutableStateOf<List<PluginBlock>>(emptyList())
+        private set
+    var pluginForm by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var pluginBusy by mutableStateOf(false)
+        private set
+    /** 引擎要求保存文件；界面层取走后调用 [pluginClearSave]。 */
+    var pluginSave by mutableStateOf<PluginSave?>(null)
+        private set
+    /** 引擎要求打开文件；每次 +1 触发一次文件选择器。 */
+    var pluginOpenTick by mutableStateOf(0)
+        private set
+
+    private var pluginOpenAction = "imported"
+    private var pluginRefresh: kotlinx.coroutines.Job? = null
 
     private var playJob: kotlinx.coroutines.Job? = null
 
@@ -274,6 +297,103 @@ class AppState(
                 arr.optJSONObject(i)?.let { o -> o.optString("name") to o.optString("content") }
             }
         } ?: emptyList()
+    }
+
+    /* ---------------------------------------------------------------- 插件面板 */
+
+    fun openPlugin(id: String) {
+        if (!engineReady) return
+        pluginRefresh?.cancel()
+        pluginId = id
+        pluginTitle = ""
+        pluginBlocks = emptyList()
+        pluginForm = emptyMap()
+        pluginBusy = true
+        panel = Panel.Plugin
+        scope.launch {
+            val r = runCatching { withContext(Dispatchers.IO) { engine.call("panel", panelArgs(id, "", emptyMap(), null)) } }
+            pluginBusy = false
+            r.onSuccess { applyPlugin(it, first = true) }
+                .onFailure { status = "面板打不开：${it.message}" }
+        }
+    }
+
+    fun closePlugin() {
+        pluginRefresh?.cancel()
+        pluginId = null
+        pluginBlocks = emptyList()
+        pluginForm = emptyMap()
+    }
+
+    /** 输入框每敲一下就改本地表单（即时回显），再防抖把整份表单交给引擎重算。 */
+    fun pluginInput(key: String, value: String) {
+        pluginForm = pluginForm + (key to value)
+        val id = pluginId ?: return
+        pluginRefresh?.cancel()
+        pluginRefresh = scope.launch {
+            kotlinx.coroutines.delay(260)
+            val r = runCatching { withContext(Dispatchers.IO) { engine.call("panel", panelArgs(id, "", pluginForm, null)) } }
+            r.onSuccess { applyPlugin(it, first = false) }
+        }
+    }
+
+    fun pluginAct(action: String, data: JSONObject? = null) {
+        val id = pluginId ?: return
+        pluginBusy = true
+        scope.launch {
+            val r = runCatching { withContext(Dispatchers.IO) { engine.call("panel", panelArgs(id, action, pluginForm, data)) } }
+            pluginBusy = false
+            r.onSuccess { applyPlugin(it, first = false) }
+                .onFailure { status = "面板操作失败：${it.message}" }
+        }
+    }
+
+    /** 文件选择器读完之后把字节交回引擎。 */
+    fun pluginImported(name: String, base64: String) {
+        val id = pluginId ?: return
+        pluginBusy = true
+        scope.launch {
+            val data = JSONObject().put("name", name).put("base64", base64)
+            val r = runCatching {
+                withContext(Dispatchers.IO) { engine.call("panel", panelArgs(id, pluginOpenAction, pluginForm, data)) }
+            }
+            pluginBusy = false
+            r.onSuccess { applyPlugin(it, first = false) }
+                .onFailure { status = "导入失败：${it.message}" }
+        }
+    }
+
+    fun pluginClearSave() {
+        pluginSave = null
+    }
+
+    private fun panelArgs(id: String, action: String, form: Map<String, String>, data: JSONObject?): JSONObject {
+        val f = JSONObject()
+        for ((k, v) in form) f.put(k, v)
+        return JSONObject().put("id", id).put("action", action).put("form", f).apply { if (data != null) put("data", data) }
+    }
+
+    private fun applyPlugin(o: JSONObject, first: Boolean) {
+        val reply = PluginReply.from(o)
+        if (first) pluginForm = reply.formValues
+        if (reply.formPatch.isNotEmpty()) pluginForm = pluginForm + reply.formPatch
+        if (reply.title.isNotEmpty()) pluginTitle = reply.title
+        pluginBlocks = reply.blocks
+        reply.toast?.let { status = it }
+        reply.insert?.let { inserted ->
+            val next = if (text.isBlank()) inserted else text.trimEnd() + "\n\n" + inserted
+            edit(next)
+            status = "已插入 ${inserted.lineSequence().count()} 行"
+        }
+        reply.save?.let { pluginSave = it }
+        if (reply.openStructure) {
+            pluginOpenAction = reply.openAction
+            pluginOpenTick++
+        }
+        reply.jump?.let {
+            status = "第 $it 行"
+            panel = Panel.Editor
+        }
     }
 
     /* ---------------------------------------------------------------- 内部 */

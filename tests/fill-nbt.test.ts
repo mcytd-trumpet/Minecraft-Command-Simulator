@@ -8,9 +8,9 @@ import { byte, compound, double, float, int, list, long, short, string, type Nbt
 
 test('SNBT writes and reads every tag type and keeps the types apart', () => {
   const n: Nbt = compound({
-    b: byte(1), s: short(-3), i: int(7), l: long(5n), f: float(1.5), d: double(2), str: string('a "q" \\ b\nc'),
+    b: byte(1), s: short(-3), i: int(7), l: long(5), f: float(1.5), d: double(2), str: string('a "q" \\ b\nc'),
     list: list(10, [compound({ x: int(1) }), compound({ x: int(2) })]), empty: list(0, []), 'odd key': int(1),
-    arr: { t: 'ints', v: [1, 2, 3] }, bytes: { t: 'bytes', v: [-1, 0, 5] }, longs: { t: 'longs', v: [1n, -2n] },
+    arr: { t: 'ints', v: [1, 2, 3] }, bytes: { t: 'bytes', v: [-1, 0, 5] }, longs: { t: 'longs', v: [1, -2] },
   });
   const text = formatSnbt(n);
   assert.match(text, /^\{b:1b,s:-3s,i:7,l:5L,f:1\.5f,d:2\.0d,/);

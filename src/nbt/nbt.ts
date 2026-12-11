@@ -3,13 +3,13 @@ export type Nbt =
   | { t: 'byte'; v: number }
   | { t: 'short'; v: number }
   | { t: 'int'; v: number }
-  | { t: 'long'; v: bigint }
+  | { t: 'long'; v: number }
   | { t: 'float'; v: number }
   | { t: 'double'; v: number }
   | { t: 'string'; v: string }
   | { t: 'bytes'; v: number[] }
   | { t: 'ints'; v: number[] }
-  | { t: 'longs'; v: bigint[] }
+  | { t: 'longs'; v: number[] }
   | { t: 'list'; of: TagId; v: Nbt[] }
   | { t: 'compound'; v: Record<string, Nbt> };
 
@@ -20,12 +20,23 @@ const ID: Record<Nbt['t'], TagId> = {
 };
 const NAME: Record<number, Nbt['t']> = Object.fromEntries(Object.entries(ID).map(([k, v]) => [v, k])) as Record<number, Nbt['t']>;
 
+/** 小端写一个有符号 64 位整数，不用 BigInt / setBigInt64。 */
+export function writeInt64(view: DataView, at: number, value: number): void {
+  const hi = Math.floor(value / 0x100000000);
+  view.setInt32(at, hi, true);
+  view.setUint32(at + 4, value - hi * 0x100000000, true);
+}
+
 export const tagId = (n: Nbt): TagId => ID[n.t];
 
 export const byte = (v: number): Nbt => ({ t: 'byte', v });
 export const short = (v: number): Nbt => ({ t: 'short', v });
 export const int = (v: number): Nbt => ({ t: 'int', v });
-export const long = (v: bigint | number): Nbt => ({ t: 'long', v: BigInt(v) });
+/**
+ * 64 位整数用普通 number 表示：结构的坐标与时间都在 2^53 以内。
+ * QuickJS 这个构建没有 BigInt，而 NBT 的 long 只是写 8 个字节，不需要它。
+ */
+export const long = (v: number): Nbt => ({ t: 'long', v });
 export const float = (v: number): Nbt => ({ t: 'float', v });
 export const double = (v: number): Nbt => ({ t: 'double', v });
 export const string = (v: string): Nbt => ({ t: 'string', v });
@@ -52,7 +63,7 @@ export class NbtWriter {
       case 'byte': return this.u8(n.v);
       case 'short': return this.view(2, (v) => v.setInt16(0, n.v, true));
       case 'int': return this.view(4, (v) => v.setInt32(0, n.v, true));
-      case 'long': return this.view(8, (v) => v.setBigInt64(0, n.v, true));
+      case 'long': return this.view(8, (v) => writeInt64(v, 0, n.v));
       case 'float': return this.view(4, (v) => v.setFloat32(0, n.v, true));
       case 'double': return this.view(8, (v) => v.setFloat64(0, n.v, true));
       case 'string': return this.str(n.v);
@@ -66,7 +77,7 @@ export class NbtWriter {
         return;
       case 'longs':
         this.view(4, (v) => v.setInt32(0, n.v.length, true));
-        for (const i of n.v) this.view(8, (v) => v.setBigInt64(0, i, true));
+        for (const i of n.v) this.view(8, (v) => writeInt64(v, 0, i));
         return;
       case 'list':
         this.u8(n.v.length ? tagId(n.v[0]) : n.of);
@@ -132,9 +143,10 @@ class Reader {
   }
   i64() {
     this.need(8);
-    const v = this.view.getBigInt64(this.at, true);
+    const hi = this.view.getInt32(this.at, true);
+    const lo = this.view.getUint32(this.at + 4, true);
     this.at += 8;
-    return v;
+    return hi * 0x100000000 + lo;
   }
   f32() {
     this.need(4);
