@@ -13,7 +13,7 @@ sealed interface PluginBlock {
     data class Form(val fields: List<PluginField>) : PluginBlock
     data class Actions(val items: List<PluginAction>) : PluginBlock
     data class Note(val tone: String, val text: String) : PluginBlock
-    data class TextBlock(val title: String?, val value: String) : PluginBlock
+    data class TextBlock(val title: String?, val value: String, val mono: Boolean, val wrap: Boolean) : PluginBlock
     data class Table(val head: List<String>, val rows: List<List<String>>) : PluginBlock
     data class ListBlock(val items: List<PluginItem>) : PluginBlock
     data class Plot(val title: String?, val points: List<FloatArray>, val xLabel: String, val yLabel: String) : PluginBlock
@@ -35,9 +35,10 @@ data class PluginField(
     val hint: String?,
     val rows: Int,
     val group: String?,
+    val wide: Boolean,
 )
 
-data class PluginAction(val key: String, val label: String, val primary: Boolean, val enabled: Boolean)
+data class PluginAction(val key: String, val label: String, val primary: Boolean, val active: Boolean, val enabled: Boolean)
 
 data class PluginItem(
     val key: String,
@@ -58,17 +59,33 @@ data class PluginLabel(val x: Float, val y: Float, val text: String, val color: 
 
 class PluginSave(val name: String, val base64: String)
 
+/** 引擎要求 Kotlin 代发的一次 HTTP 请求（AI 面板用）。 */
+data class PluginRequest(
+    val id: String,
+    val url: String,
+    val headers: Map<String, String>,
+    val body: String,
+    val stream: Boolean,
+)
+
 data class PluginReply(
     val title: String,
     val blocks: List<PluginBlock>,
+    /** 钉在底部、不随内容滚动的一块（输入区）。 */
+    val fixed: List<PluginBlock>,
     /** 首次打开时的表单值。 */
     val formValues: Map<String, String>,
     /** 动作之后要并回表单的值。 */
     val formPatch: Map<String, String>,
     val insert: String?,
     val save: PluginSave?,
-    val openStructure: Boolean,
+    /** 非空表示要打开文件选择器；值是文件种类（structure / chat）。 */
+    val openKind: String,
     val openAction: String,
+    val request: PluginRequest?,
+    val cancel: String?,
+    val store: String?,
+    val clipboard: String?,
     val jump: Int?,
     val toast: String?,
 ) {
@@ -76,6 +93,7 @@ data class PluginReply(
         fun from(o: JSONObject): PluginReply {
             val view = o.optJSONObject("view") ?: JSONObject()
             val blocks = view.optJSONArray("blocks").mapObjects { block -> parseBlock(block) }.filterNotNull()
+            val fixed = view.optJSONArray("fixed").mapObjects { block -> parseBlock(block) }.filterNotNull()
             val form = LinkedHashMap<String, String>()
             for (b in blocks) {
                 if (b is PluginBlock.Form) for (f in b.fields) if (!form.containsKey(f.key)) form[f.key] = f.value
@@ -84,15 +102,31 @@ data class PluginReply(
             o.optJSONObject("formPatch")?.let { p -> for (k in p.keys()) patch[k] = p.optString(k) }
             val save = o.optJSONObject("save")?.let { PluginSave(it.optString("name"), it.optString("base64")) }
             val jump = if (o.has("jump") && !o.isNull("jump")) o.optInt("jump") else null
+            val request = o.optJSONObject("request")?.let { r ->
+                val headers = LinkedHashMap<String, String>()
+                r.optJSONObject("headers")?.let { h -> for (k in h.keys()) headers[k] = h.optString(k) }
+                PluginRequest(
+                    id = r.optString("id"),
+                    url = r.optString("url"),
+                    headers = headers,
+                    body = r.optString("body"),
+                    stream = r.optBoolean("stream", true),
+                )
+            }
             return PluginReply(
                 title = view.optString("title"),
                 blocks = blocks,
+                fixed = fixed,
                 formValues = form,
                 formPatch = patch,
                 insert = o.optString("insert").ifEmpty { null },
                 save = save,
-                openStructure = o.optString("open") == "structure",
+                openKind = o.optString("open"),
                 openAction = o.optString("openAction", "imported"),
+                request = request,
+                cancel = o.optString("cancel").ifEmpty { null },
+                store = o.optString("store").ifEmpty { null },
+                clipboard = o.optString("clipboard").ifEmpty { null },
                 jump = jump,
                 toast = o.optString("toast").ifEmpty { null },
             )
@@ -113,6 +147,7 @@ private fun parseBlock(o: JSONObject): PluginBlock? = when (o.optString("kind"))
                 hint = f.optString("hint").ifEmpty { null },
                 rows = f.optInt("rows", 0),
                 group = f.optString("group").ifEmpty { null },
+                wide = f.optBoolean("wide"),
             )
         },
     )
@@ -122,12 +157,18 @@ private fun parseBlock(o: JSONObject): PluginBlock? = when (o.optString("kind"))
                 key = a.optString("key"),
                 label = a.optString("label"),
                 primary = a.optBoolean("primary"),
+                active = a.optBoolean("active"),
                 enabled = if (a.has("enabled")) a.optBoolean("enabled") else true,
             )
         },
     )
     "note" -> PluginBlock.Note(o.optString("tone", "muted"), o.optString("text"))
-    "text" -> PluginBlock.TextBlock(o.optString("title").ifEmpty { null }, o.optString("value"))
+    "text" -> PluginBlock.TextBlock(
+        o.optString("title").ifEmpty { null },
+        o.optString("value"),
+        mono = if (o.has("mono")) o.optBoolean("mono") else true,
+        wrap = o.optBoolean("wrap"),
+    )
     "table" -> PluginBlock.Table(
         o.optJSONArray("head").strings(),
         o.optJSONArray("rows").mapArrays(),

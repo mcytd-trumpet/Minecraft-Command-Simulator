@@ -348,3 +348,61 @@ assets/www/assets/brotli_wasm_bg-NfWIZley.wasm 1,056,860
 | 构建脚本里中文路径变成乱码 / `Copy-Item: Illegal characters in path` | `scripts/android-build.ps1` 丢了 UTF-8 BOM；PS 5.1 会按 GBK 读。存回 “UTF-8 with BOM” |
 | 装到设备后 AI 报网络错误 | 检查设置里的 baseUrl 必须是 https（本机模型才允许 http localhost）；`network_security_config.xml` 只放行 localhost |
 | 返回键没反应 | API 33+ 走 `OnBackInvokedDispatcher`；如果改过 manifest 的 `enableOnBackInvokedCallback` 或换启动方式（如从通知/快捷方式），确认 Activity 是 `singleTask` 且 JS 已调 `app.ready`（未 ready 时直接 finish 是设计行为） |
+
+## 15. 原生 Compose 壳（`nativeui/`）：同一份引擎，不经过 WebView
+
+经典界面靠 WebView 渲染 React；`nativeui/` 这一套完全不碰 WebView：引擎（`src/native/engine-api.ts`
+→ `dist-engine/engine.js`）被打成一个 IIFE，跑在 QuickJS（`app.cash.quickjs`）里，Compose 负责画。
+
+```
+MCSimHandle('<method>', '<args-json>') -> '<result-json>'      // 唯一入口
+```
+
+- **一次调用一个字符串**：QuickJS ↔ Kotlin 之间只传字符串，没有对象图、没有生命周期。
+- **单线程**：`Engine` 内部一个 `newSingleThreadExecutor`，所有调用排队执行（QuickJS 非线程安全，
+  引擎有可变世界状态）。UI 侧一律 `withContext(Dispatchers.IO) { engine.call(...) }`，结果回主线程再落状态。
+- **入口 Activity**：`.nativeui.NativeActivity`（桌面图标“MC 命令模拟器”），经典界面是 `activity-alias`
+  的另一个图标，同一个 APK、同一份签名。
+
+### 15.1 面板协议（`src/native/panels/`）
+
+面板的业务逻辑（表单校验、命令生成、投影、统计）全在 TypeScript 里，Kotlin 只负责把 block 画出来、
+把用户操作发回去——两套界面不会各写一遍逻辑。
+
+```
+panel(id, action, form, data) -> Reply
+Reply = { view: {id, title, blocks[], fixed[]}, formPatch?, insert?, save?,
+          open?/openAction?, request?, cancel?, store?, clipboard?, jump?, toast? }
+```
+
+| block | 用途 |
+| --- | --- |
+| `section` / `note` / `text`（`mono`/`wrap`） | 标题、提示条、等宽代码或软换行正文 |
+| `form`（`rows`/`group`/`wide`/`secret`） | 输入框；`group` 把三元坐标并成一行，`secret` 走密码掩码 |
+| `actions` | 按钮；`primary` 高亮，`active` 表示“已处于打开状态” |
+| `table` / `list` / `plot` / `scene` | 表格、可点列表、散点、Canvas 3D 场景（可拖动/点选） |
+| `view.fixed` | 钉在面板底部、不随内容滚动的一块（AI 的输入区） |
+
+宿主能力（Kotlin 侧实现，面板只描述意图）：
+
+- `request` / `cancel`：面板描述一次 HTTP 调用（url、headers、body、是否 SSE），Kotlin 代发；
+  流式片段用 `delta` 动作喂回面板，结束/失败用 `done` / `fail`。**提示词与请求体只在引擎侧拼一次。**
+- `store`：面板状态（AI 的设置）落到 SharedPreferences `plugin-store`，重开面板原样送回 `data.store`。
+- `save` / `open`：SAF 读写，`data` 里带 `name` / `base64`。
+- `clipboard`、`insert`（追加到脚本末尾）、`jump`（跳到某行）。
+
+十个插件面板（命令方块、粒子、nx 树、FMBE、SDBE、记分板、结构、测试、性能、导入器说明）加上 AI 助手
+都走这一套；`scripts/panel-smoke.mjs` 在 Node VM 里把它们全部跑一遍（含流式增量的拼装）。
+
+### 15.2 AI 助手（原生）
+
+- 提示词、历史裁剪、请求体：直接复用 `src/ai/*`（`buildSystemPrompt` / `buildRequest`），
+  与桌面版**同一份**，只在末尾把语言固定成 `zh`。
+- 网络：Kotlin `HttpURLConnection`，`Accept: text/event-stream`，逐行读 `data:`，`[DONE]` 结束；
+  服务端忽略 `stream` 直接回 JSON 时取 `choices[0].message.content`。
+  增量每 ~90ms 或 160 字符合并一次再喂回面板，避免每片都重画一遍列表。
+- 错误：按 `UnknownHost` / `ConnectException` / 超时 / 断流 / 明文被拦 给一句中文，原文括在后面。
+  **`async` 里逃出去的异常会打崩整个协程**（连接失败就是这条路），所以 worker 里必须 `runCatching` 收成 `Result`。
+- **ACP 不可用**：它要启动 agent 子进程，APK 里没有 Node。面板保留后端选项并说明原因，不做假支持。
+- 已知差异：密钥存 SharedPreferences（app 私有目录，不是 Keystore）；`http://` 仍只放行 localhost；
+  “引用选中行”没有搬（原生编辑器没有选区概念），代码块只能整块插入脚本末尾。

@@ -159,6 +159,7 @@ private fun CommandBar(
 
 /** 和引擎侧 `panelList()` 一致；标题用中文，id 保持稳定。 */
 private val PLUGINS = listOf(
+    "ai" to "AI 助手",
     "chains" to "命令方块",
     "particles" to "粒子",
     "nxtree" to "nx 树",

@@ -31,7 +31,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +50,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,7 +94,15 @@ fun PluginPane(state: AppState, modifier: Modifier = Modifier) {
             Spacer(Modifier.width(5.dp))
             ToolButton("关闭", { state.closePlugin() })
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp)) {
+        val scroll = rememberScrollState()
+        var lastMax by remember { mutableIntStateOf(0) }
+        // 内容长高了就跟着滑到底——AI 回答是流式的，不跟着就永远看不到正在写的段落；
+        // 用户自己往上翻过（离底部超过一屏里的一小段）就别抢滚动。首次布局不动，从顶部看起。
+        LaunchedEffect(scroll.maxValue) {
+            if (lastMax > 0 && scroll.maxValue > lastMax && scroll.value >= lastMax - 48) scroll.scrollTo(scroll.maxValue)
+            lastMax = scroll.maxValue
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(8.dp)) {
             state.pluginBlocks.forEach { block ->
                 BlockView(
                     block = block,
@@ -104,6 +116,25 @@ fun PluginPane(state: AppState, modifier: Modifier = Modifier) {
                 Text("这个面板还没有内容。", color = colors.editor.gutterText, fontSize = 12.sp)
             }
             Spacer(Modifier.height(24.dp))
+        }
+        // 底部固定区：对话框的输入框留在这里，内容再长也不用往下翻。
+        if (state.pluginFixed.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(colors.panel)
+                    .border(width = 1.dp, color = colors.divider)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                state.pluginFixed.forEach { block ->
+                    BlockView(
+                        block = block,
+                        form = state.pluginForm,
+                        onInput = state::pluginInput,
+                        onAct = { key, data -> state.pluginAct(key, data) },
+                    )
+                }
+            }
         }
     }
 }
@@ -128,7 +159,7 @@ private fun BlockView(
         is PluginBlock.Form -> FormBlock(block.fields, form, onInput)
         is PluginBlock.Actions -> ActionBlock(block.items, onAct)
         is PluginBlock.Note -> NoteBlock(block.tone, block.text)
-        is PluginBlock.TextBlock -> TextBlockView(block.title, block.value)
+        is PluginBlock.TextBlock -> TextBlockView(block)
         is PluginBlock.Table -> TableBlock(block.head, block.rows)
         is PluginBlock.ListBlock -> ListBlock(block.items, onAct)
         is PluginBlock.Plot -> PlotBlock(block)
@@ -195,13 +226,15 @@ private fun InputField(field: PluginField, value: String, onInput: (String, Stri
     val colors = LocalMCSim.current
     val numeric = field.kind == "num"
     val multiline = field.rows > 1
+    // 密钥格子只回显圆点：面板里滚过去被人看见就白设了。
+    val secret = field.kind == "secret"
     Column {
         if (field.label.isNotEmpty()) {
             Text(field.label, color = colors.editor.gutterText, fontSize = 9.sp, maxLines = 1)
         }
         Box(
             Modifier
-                .width(if (numeric) 62.dp else if (multiline) 260.dp else 150.dp)
+                .width(if (numeric) 62.dp else if (multiline || field.wide) 272.dp else 150.dp)
                 .height(if (multiline) (field.rows * 18 + 12).dp else 29.dp)
                 .background(colors.panelAlt, RoundedCornerShape(5.dp))
                 .border(1.dp, colors.divider, RoundedCornerShape(5.dp))
@@ -217,6 +250,7 @@ private fun InputField(field: PluginField, value: String, onInput: (String, Stri
                 textStyle = LocalTextStyle.current.copy(color = colors.editor.text, fontFamily = colors.mono, fontSize = 12.sp),
                 cursorBrush = SolidColor(colors.editor.caret),
                 singleLine = !multiline,
+                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -296,7 +330,7 @@ private fun ActionBlock(items: List<PluginAction>, onAct: (String, JSONObject?) 
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         items.forEach { a ->
-            ToolButton(a.label, { onAct(a.key, null) }, enabled = a.enabled, active = a.primary)
+            ToolButton(a.label, { onAct(a.key, null) }, enabled = a.enabled, active = a.active || a.primary)
         }
     }
 }
@@ -318,20 +352,30 @@ private fun NoteBlock(tone: String, text: String) {
 }
 
 @Composable
-private fun TextBlockView(title: String?, value: String) {
+private fun TextBlockView(block: PluginBlock.TextBlock) {
     val colors = LocalMCSim.current
     Column(Modifier.fillMaxWidth()) {
+        val title = block.title
         if (title != null) Text(title, color = colors.editor.gutterText, fontSize = 10.sp, modifier = Modifier.padding(bottom = 2.dp))
+        // 对话正文要软换行、不用等宽；命令和代码反过来：等宽、横向滚动、不折行。
+        val text: @Composable () -> Unit = {
+            Text(
+                block.value,
+                color = colors.editor.text,
+                fontFamily = if (block.mono) colors.mono else null,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                softWrap = block.wrap,
+            )
+        }
         Box(
             Modifier
                 .fillMaxWidth()
                 .background(colors.panelAlt, RoundedCornerShape(5.dp))
                 .border(1.dp, colors.divider, RoundedCornerShape(5.dp))
-                .horizontalScroll(rememberScrollState())
+                .then(if (block.wrap) Modifier else Modifier.horizontalScroll(rememberScrollState()))
                 .padding(6.dp),
-        ) {
-            Text(value, color = colors.editor.text, fontFamily = colors.mono, fontSize = 11.sp, lineHeight = 16.sp, softWrap = false)
-        }
+        ) { text() }
     }
 }
 

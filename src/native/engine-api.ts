@@ -279,8 +279,9 @@ class Engine {
             if (v === null || v === undefined) continue;
             flat[k] = typeof v === 'string' ? v : String(v);
         }
+        const host = (data ?? undefined) as Record<string, unknown> | undefined;
         try {
-            const reply = action ? panelAct(id, action, flat, (data ?? undefined) as Record<string, unknown> | undefined) : panelView(id, flat);
+            const reply = action ? panelAct(id, action, flat, host) : panelView(id, flat, host);
             return JSON.stringify(reply);
         } catch (e) {
             return JSON.stringify({

@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import com.guantou.mcsim.nativeui.engine.Engine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -89,6 +90,9 @@ class AppState(
         private set
     var pluginBlocks by mutableStateOf<List<PluginBlock>>(emptyList())
         private set
+    /** 钉在面板底部的块（AI 的输入区）。 */
+    var pluginFixed by mutableStateOf<List<PluginBlock>>(emptyList())
+        private set
     var pluginForm by mutableStateOf<Map<String, String>>(emptyMap())
         private set
     var pluginBusy by mutableStateOf(false)
@@ -102,6 +106,13 @@ class AppState(
 
     private var pluginOpenAction = "imported"
     private var pluginRefresh: kotlinx.coroutines.Job? = null
+    /** 每次输入 +1；回包时对不上就说明有更新的一次输入，旧结果直接丢。 */
+    private var pluginRev = 0
+    /** 面板要持久化的状态（AI 的设置就在这里），按面板 id 分开存。 */
+    private var pluginStore: String? = null
+    private var httpJob: kotlinx.coroutines.Job? = null
+    private var httpConn: java.net.HttpURLConnection? = null
+    private val prefs by lazy { context.getSharedPreferences("plugin-store", Context.MODE_PRIVATE) }
 
     private var playJob: kotlinx.coroutines.Job? = null
 
@@ -304,10 +315,13 @@ class AppState(
     fun openPlugin(id: String) {
         if (!engineReady) return
         pluginRefresh?.cancel()
+        abortHttp()
         pluginId = id
         pluginTitle = ""
         pluginBlocks = emptyList()
+        pluginFixed = emptyList()
         pluginForm = emptyMap()
+        pluginStore = prefs.getString("store:$id", null)
         pluginBusy = true
         panel = Panel.Plugin
         scope.launch {
@@ -320,25 +334,33 @@ class AppState(
 
     fun closePlugin() {
         pluginRefresh?.cancel()
+        abortHttp()
         pluginId = null
         pluginBlocks = emptyList()
+        pluginFixed = emptyList()
         pluginForm = emptyMap()
+        pluginStore = null
     }
 
     /** 输入框每敲一下就改本地表单（即时回显），再防抖把整份表单交给引擎重算。 */
     fun pluginInput(key: String, value: String) {
         pluginForm = pluginForm + (key to value)
         val id = pluginId ?: return
+        val rev = ++pluginRev
         pluginRefresh?.cancel()
         pluginRefresh = scope.launch {
             kotlinx.coroutines.delay(260)
             val r = runCatching { withContext(Dispatchers.IO) { engine.call("panel", panelArgs(id, "", pluginForm, null)) } }
+            // 用户在等回包的这 260ms 里又敲了字：这次的结果已经过期，丢掉，
+            // 否则旧值会写回表单，正在输入的框会跳回上一个字符（输入法还会被打断）。
+            if (rev != pluginRev) return@launch
             r.onSuccess { applyPlugin(it, first = false) }
         }
     }
 
     fun pluginAct(action: String, data: JSONObject? = null) {
         val id = pluginId ?: return
+        pluginRev++
         pluginBusy = true
         scope.launch {
             val r = runCatching { withContext(Dispatchers.IO) { engine.call("panel", panelArgs(id, action, pluginForm, data)) } }
@@ -351,6 +373,7 @@ class AppState(
     /** 文件选择器读完之后把字节交回引擎。 */
     fun pluginImported(name: String, base64: String) {
         val id = pluginId ?: return
+        pluginRev++
         pluginBusy = true
         scope.launch {
             val data = JSONObject().put("name", name).put("base64", base64)
@@ -370,7 +393,18 @@ class AppState(
     private fun panelArgs(id: String, action: String, form: Map<String, String>, data: JSONObject?): JSONObject {
         val f = JSONObject()
         for ((k, v) in form) f.put(k, v)
-        return JSONObject().put("id", id).put("action", action).put("form", f).apply { if (data != null) put("data", data) }
+        // 宿主数据：面板比 Kotlin 更知道该怎么用，这里只负责如实送上。
+        val host = JSONObject()
+        // 脚本全文只给 AI 面板：它要拼系统提示词；别的面板不需要，每次按键都塞一遍没必要。
+        if (id == "ai") {
+            host.put("script", text)
+            val diag = org.json.JSONArray()
+            for (d in diagnostics.take(60)) diag.put(JSONObject().put("line", d.line).put("message", d.message))
+            host.put("diagnostics", diag)
+        }
+        pluginStore?.let { host.put("store", it) }
+        if (data != null) for (k in data.keys()) host.put(k, data.get(k))
+        return JSONObject().put("id", id).put("action", action).put("form", f).put("data", host)
     }
 
     private fun applyPlugin(o: JSONObject, first: Boolean) {
@@ -379,6 +413,7 @@ class AppState(
         if (reply.formPatch.isNotEmpty()) pluginForm = pluginForm + reply.formPatch
         if (reply.title.isNotEmpty()) pluginTitle = reply.title
         pluginBlocks = reply.blocks
+        pluginFixed = reply.fixed
         reply.toast?.let { status = it }
         reply.insert?.let { inserted ->
             val next = if (text.isBlank()) inserted else text.trimEnd() + "\n\n" + inserted
@@ -386,14 +421,172 @@ class AppState(
             status = "已插入 ${inserted.lineSequence().count()} 行"
         }
         reply.save?.let { pluginSave = it }
-        if (reply.openStructure) {
+        if (reply.openKind.isNotEmpty()) {
             pluginOpenAction = reply.openAction
             pluginOpenTick++
         }
+        reply.clipboard?.let { copyToClipboard(it) }
+        reply.store?.let { json ->
+            pluginStore = json
+            pluginId?.let { id -> prefs.edit().putString("store:$id", json).apply() }
+        }
+        reply.cancel?.let { abortHttp() }
+        reply.request?.let { startHttp(it) }
         reply.jump?.let {
             status = "第 $it 行"
             panel = Panel.Editor
         }
+    }
+
+    private fun copyToClipboard(text: String) {
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("mcsim", text))
+        }
+    }
+
+    /* ---------------------------------------------------------------- AI 的网络请求 */
+
+    private fun abortHttp() {
+        httpJob?.cancel()
+        httpJob = null
+        runCatching { httpConn?.disconnect() }
+        httpConn = null
+    }
+
+    /**
+     * 把面板描述的 HTTP 请求发出去，再把增量喂回同一个面板。
+     *
+     * 面板自己不碰网络，只描述「发什么」；这里只管发和收，收到一段就调一次 `delta`，
+     * 面板照常走它自己的状态机。请求体（提示词、历史）一个字都不在这边拼。
+     */
+    private fun startHttp(req: PluginRequest) {
+        abortHttp()
+        val id = pluginId ?: return
+        httpJob = scope.launch {
+            val channel = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+
+            suspend fun feed(action: String, body: String) {
+                val data = JSONObject().put("id", req.id).put("text", body)
+                val r = runCatching {
+                    withContext(Dispatchers.IO) { engine.call("panel", panelArgs(id, action, pluginForm, data)) }
+                }
+                r.onSuccess { applyPlugin(it, first = false) }
+            }
+
+            // 读线程只管把片段塞进队列，界面更新留在主线程做，两边不抢状态。
+            // 异常必须在这里收成 Result：async 里漏出去的异常会直接打崩父协程（整页闪退），
+            // 哪怕外面 await 的地方包了 runCatching 也没用——连接失败、断流都会走到这条路。
+            val worker = async(Dispatchers.IO) {
+                try {
+                    runCatching { post(req) { chunk -> channel.trySend(chunk).isSuccess } }
+                } finally {
+                    channel.close()
+                }
+            }
+
+            val piece = StringBuilder()
+            var last = System.currentTimeMillis()
+            for (chunk in channel) {
+                piece.append(chunk)
+                val now = System.currentTimeMillis()
+                if (piece.length >= 160 || now - last >= 90) {
+                    feed("delta", piece.toString())
+                    piece.setLength(0)
+                    last = now
+                }
+            }
+            if (piece.isNotEmpty()) feed("delta", piece.toString())
+
+            val outcome = worker.await()
+            outcome.onSuccess { feed("done", it) }
+                .onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) return@launch
+                    feed("fail", httpError(req, e))
+                }
+            httpConn = null
+        }
+    }
+
+    /** 阻塞式 POST；`onChunk` 在 IO 线程上被逐段回调（只用于流式）。 */
+    private fun post(req: PluginRequest, onChunk: (String) -> Unit): String {
+        val conn = (java.net.URL(req.url).openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 120_000
+            doOutput = true
+            setRequestProperty("Accept", if (req.stream) "text/event-stream" else "application/json")
+            for ((k, v) in req.headers) setRequestProperty(k, v)
+        }
+        httpConn = conn
+        try {
+            val bytes = req.body.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val body = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                throw java.io.IOException("HTTP $code：${errorText(body)}")
+            }
+            if (!req.stream) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                return contentOf(body) ?: throw java.io.IOException("响应里没有正文：${body.take(300)}")
+            }
+            val full = StringBuilder()
+            conn.inputStream.bufferedReader().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val payload = line.removePrefix("data:").trim()
+                    if (payload == "[DONE]") break
+                    val delta = deltaOf(payload) ?: continue
+                    if (delta.isEmpty()) continue
+                    full.append(delta)
+                    onChunk(delta)
+                }
+            }
+            return full.toString()
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private fun deltaOf(payload: String): String? = runCatching {
+        val o = JSONObject(payload)
+        val choice = o.optJSONArray("choices")?.optJSONObject(0) ?: return@runCatching null
+        choice.optJSONObject("delta")?.optString("content")?.takeIf { it.isNotEmpty() }
+            ?: choice.optJSONObject("message")?.optString("content")
+    }.getOrNull()
+
+    private fun contentOf(body: String): String? = runCatching {
+        JSONObject(body).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+    }.getOrNull()
+
+    private fun errorText(body: String): String = runCatching {
+        JSONObject(body).optJSONObject("error")?.optString("message")?.takeIf { it.isNotEmpty() }
+    }.getOrNull() ?: body.take(400)
+
+    /**
+     * 网络错误说人话。
+     *
+     * 直接摊 `Unexpected end of stream on Connection{...}` 对用户没有任何用；这里按最常见的几种
+     * 情况给一句中文，再把原文括在末尾，方便排查又不至于看不懂。
+     */
+    private fun httpError(req: PluginRequest, e: Throwable): String {
+        val raw = e.message ?: e.toString()
+        val host = runCatching { java.net.URI(req.url).host }.getOrNull() ?: req.url
+        val plain = when {
+            e is java.net.UnknownHostException -> "找不到主机 $host：检查地址拼写或网络"
+            e is java.net.ConnectException -> "连不上 $host：服务没在跑，或者端口不对"
+            e is java.net.SocketTimeoutException -> "等 $host 回应超时了"
+            raw.contains("Connection refused", true) -> "连不上 $host：服务没在跑，或者端口不对"
+            raw.contains("Connection reset", true) || raw.contains("Unexpected end of stream", true) ->
+                "连接被 $host 中断了（服务提前挂断）"
+            raw.contains("cleartext", true) -> "系统拦了明文 http：只有 127.0.0.1 / localhost 能用 http://，别的地址请用 https://"
+            raw.contains("SSL", true) || raw.contains("Trust anchor", true) -> "TLS 握手失败：证书不被信任"
+            else -> null
+        }
+        return if (plain != null) "$plain\n（$raw）" else raw.ifEmpty { "请求失败" }
     }
 
     /* ---------------------------------------------------------------- 内部 */

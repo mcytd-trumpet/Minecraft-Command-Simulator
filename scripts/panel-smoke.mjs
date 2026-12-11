@@ -51,3 +51,25 @@ console.log('sdbe insert:', (sd.insert || '').slice(0, 50).replace(/\n/g, ' / ')
 
 const tr = call('panel', { id: 'fmbe', action: 'trRead', form: { pasted: 'playanimation @e[tag=wiki:fmbe] animation.player.attack.positions none 0 "v.xrot=35;v.scale=1.5;" wiki:setvariable' } });
 console.log('trRead patch:', Object.keys(tr.formPatch || {}).length, 'keys');
+
+/* AI 助手：设置 -> 发请求（只看请求体，不发出去） -> 流式增量 -> 完成 -> 代码块插入 */
+call('panel', { id: 'ai', action: 'reset', form: {} });
+const aiOpen = call('panel', { id: 'ai', action: '', form: { showSettings: '1' }, data: { script, diagnostics: [{ line: 3, message: '示例诊断' }], store: '{"enabled":true,"baseUrl":"http://127.0.0.1:9/v1","model":"m","key":"k","includeScript":true,"backend":"api"}' } });
+const aiFields = (aiOpen.view.blocks.find((b) => b.kind === 'form')?.fields || []).map((f) => `${f.key}=${f.value}`);
+console.log('ai open:', aiOpen.view.blocks.length, 'blocks, fields:', aiFields.join(' '));
+const aiSend = call('panel', { id: 'ai', action: 'send', form: { enabled: '1', backend: 'api', baseUrl: 'http://127.0.0.1:9/v1', model: 'm', key: 'k', includeScript: '1', input: '这条链会跑吗' }, data: { script } });
+const reqBody = JSON.parse(aiSend.request.body);
+console.log('ai send:', aiSend.request.url, '| stream:', aiSend.request.stream, '| msgs:', reqBody.messages.length, '| system', reqBody.messages[0].content.length, 'chars | auth:', aiSend.request.headers.Authorization);
+const sid = aiSend.request.id;
+for (const chunk of ['这条链', '会跑。', '\n\n```\nchain a(pos=(0, 64, 0)):\n    /say hi\n```']) {
+  call('panel', { id: 'ai', action: 'delta', form: {}, data: { id: sid, text: chunk } });
+}
+const done = call('panel', { id: 'ai', action: 'done', form: {}, data: { id: sid, text: '这条链会跑。\n\n```\nchain a(pos=(0, 64, 0)):\n    /say hi\n```' } });
+// 按钮的 key 从视图里读，不手写：编号对不上正是要冒烟抓的那种错。
+const insertKey = done.view.blocks.filter((b) => b.kind === 'actions').flatMap((b) => b.items).find((a) => a.label === '插入脚本末尾')?.key;
+const aiInsert = call('panel', { id: 'ai', action: insertKey, form: {} });
+console.log('ai done -> blocks:', done.view.blocks.length, '| key:', insertKey, '| insert:', (aiInsert.insert || '').replace(/\n/g, ' / '));
+const aiFail = call('panel', { id: 'ai', action: 'fail', form: {}, data: { id: 'chat-99', text: 'HTTP 401：密钥无效' } });
+console.log('ai fail note:', aiFail.view.blocks.filter((b) => b.kind === 'note' && b.tone === 'bad').map((b) => b.text).join(' | '));
+const aiSave = call('panel', { id: 'ai', action: 'chatSave', form: { chatName: 'x' } });
+console.log('ai save:', aiSave.save.name, Math.round(aiSave.save.base64.length / 1024), 'KB');

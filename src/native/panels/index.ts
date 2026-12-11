@@ -1,4 +1,4 @@
-import type { Form, Panel, Reply } from './types.ts';
+import type { Form, Panel, PanelData, Reply } from './types.ts';
 import { nxTreeInsert, nxTreePanel } from './nxtree.ts';
 import { bindSim, profilePanel, runTestAction, scoreboardPanel, simRef, testsPanel } from './sim.ts';
 import { structuresAction, structuresPanel } from './structures.ts';
@@ -6,6 +6,7 @@ import { particlesAction, particlesPanel } from './particles.ts';
 import { chainsAction, chainsPanel } from './chains.ts';
 import { fmbeAction, fmbePanel } from './fmbe.ts';
 import { sdbeAction, sdbePanel } from './sdbe.ts';
+import { aiAction, aiPanel } from './ai.ts';
 
 /** 导入器需要的 Node 子进程和设备密钥在 APK 里都不存在，面板保留但只说明原因。 */
 const importerPanel: Panel = {
@@ -33,6 +34,7 @@ const importerPanel: Panel = {
 };
 
 export const panels: Panel[] = [
+    aiPanel,
     chainsPanel,
     particlesPanel,
     nxTreePanel,
@@ -51,15 +53,16 @@ export function panelList(): { id: string; title: string }[] {
     return panels.map((p) => ({ id: p.id, title: p.title }));
 }
 
-export function panelView(id: string, form: Form): Reply {
+export function panelView(id: string, form: Form, data?: PanelData): Reply {
     const p = byId.get(id);
     if (!p) return { view: { id, title: id, blocks: [{ kind: 'note', tone: 'bad', text: `未知面板 ${id}` }] } };
-    return p.view(form);
+    return p.view(form, data);
 }
 
 export function panelAct(id: string, action: string, form: Form, data?: Record<string, unknown>): Reply {
     const p = byId.get(id);
     if (!p) return panelView(id, form);
+    if (id === 'ai') return aiAction(form, action, data);
     if (id === 'nxtree') {
         if (action === 'insertCmd') {
             const text = nxTreeInsert(form, 'cmd');
