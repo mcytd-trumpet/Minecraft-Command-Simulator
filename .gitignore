@@ -58,3 +58,6 @@ build/
 app/build/
 local.properties
 dist-android/
+
+# engine bundle for the native shell (built by `vite build --config vite.native.config.ts`)
+dist-engine/

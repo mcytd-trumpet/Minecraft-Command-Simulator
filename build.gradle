@@ -1,4 +1,7 @@
 // Top-level build file. AGP 8.13.2 needs Gradle 8.13 and JDK 17+ (the build uses JDK 21).
 plugins {
     id 'com.android.application' version '8.13.2' apply false
+    // The native shell is Kotlin + Jetpack Compose (see app/src/main/java/com/guantou/mcsim/nativeui).
+    id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.0.21' apply false
 }

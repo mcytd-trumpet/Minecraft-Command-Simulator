@@ -31,10 +31,7 @@
             android:theme="@style/Theme.MCSim"
             android:windowSoftInputMode="adjustResize">
 
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+            <!-- 桌面图标给原生界面（见下方 NativeActivity）；经典 WebView 界面走 activity-alias。 -->
 
             <!--
               File association. `file:` paths match by extension; `content:` URIs from the
@@ -83,5 +80,38 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!--
+          原生界面：Jetpack Compose + QuickJS 跑同一个引擎包，完全不经过系统 WebView。
+          和经典界面共用 applicationId 与签名，桌面上是两个独立图标，随时可以对照。
+        -->
+        <activity
+            android:name=".nativeui.NativeActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density|uiMode|fontScale|locale|layoutDirection|navigation|keyboard|touchscreen"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.MCSim"
+            android:windowSoftInputMode="adjustResize|stateHidden">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 经典 WebView 界面的桌面入口，名字带后缀，和原生图标区分开。 -->
+        <activity-alias
+            android:name=".ClassicLauncher"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name_classic"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
     </application>
 </manifest>
