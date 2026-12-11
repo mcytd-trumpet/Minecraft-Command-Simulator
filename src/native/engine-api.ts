@@ -290,7 +290,7 @@ class Engine {
             chains: program.chains.map((c) => ({
                 name: c.name,
                 line: c.line,
-                blocks: c.nodes.map((n) => ({ line: n.line, command: n.command, mode: n.mode })),
+                blocks: c.nodes.map((n) => ({ line: n.line, command: n.command })),
             })),
         });
     }

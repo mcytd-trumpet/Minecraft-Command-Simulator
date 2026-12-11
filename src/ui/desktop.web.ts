@@ -43,6 +43,33 @@ function installPolyfills(): void {
         if (!w.crypto) w.crypto = cryptoObj;
     }
 
+    // Element.scrollTo 是 Chrome 61 才有的；日志面板与导入面板挂载后立刻调用，缺了它整页
+    // 会被 ErrorBoundary 换成「出错了」。
+    type Scrollable = { scrollTop?: number; scrollLeft?: number; scrollTo?: unknown; scrollBy?: unknown };
+    const scrollable: Scrollable[] = [];
+    if (typeof Element !== 'undefined') scrollable.push(Element.prototype as unknown as Scrollable);
+    if (typeof Window !== 'undefined') scrollable.push(Window.prototype as unknown as Scrollable);
+    for (const proto of scrollable) {
+        if (!proto.scrollTo) {
+            proto.scrollTo = function (this: Scrollable, x: unknown, y?: unknown) {
+                const arg = x as { top?: number; left?: number };
+                const top = arg && typeof arg === 'object' ? Number(arg.top) || 0 : Number(y) || 0;
+                const left = arg && typeof arg === 'object' ? Number(arg.left) || 0 : Number(x) || 0;
+                this.scrollTop = top;
+                this.scrollLeft = left;
+            };
+        }
+        if (!proto.scrollBy) {
+            proto.scrollBy = function (this: Scrollable, x: unknown, y?: unknown) {
+                const arg = x as { top?: number; left?: number };
+                const dx = arg && typeof arg === 'object' ? Number(arg.left) || 0 : Number(x) || 0;
+                const dy = arg && typeof arg === 'object' ? Number(arg.top) || 0 : Number(y) || 0;
+                this.scrollLeft = (this.scrollLeft ?? 0) + dx;
+                this.scrollTop = (this.scrollTop ?? 0) + dy;
+            };
+        }
+    }
+
     if (typeof w.structuredClone === 'undefined') {
         w.structuredClone = <T,>(value: T): T => cloneDeep(value, new Map()) as T;
     }

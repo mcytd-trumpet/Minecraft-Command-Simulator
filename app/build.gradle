@@ -12,7 +12,7 @@ android {
         applicationId = 'com.guantou.mcsim'
         minSdk = 24
         targetSdk = 36
-        versionCode = 702
+        versionCode = 703
         versionName = '0.7.0'
     }
 

@@ -101,6 +101,57 @@
             Object.defineProperty(protos[p2], 'replaceChildren', { value: replaceChildren, writable: true, configurable: true });
           }
         }
+        /* Element.scrollTo only exists from Chrome 61 on. ImporterPanel and the log view
+           call `node.scrollTo({ top: ... })` right after mount, so on a Chrome 51-60 WebView
+           opening the panel threw "e.scrollTo is not a function" and the error boundary
+           replaced the whole page. */
+        function scrollToPos(node, arg, maybeY) {
+          var top = 0;
+          var left = 0;
+          if (arg && typeof arg === 'object') {
+            if (typeof arg.top === 'number') top = arg.top;
+            if (typeof arg.left === 'number') left = arg.left;
+          } else {
+            left = Number(arg) || 0;
+            top = Number(maybeY) || 0;
+          }
+          node.scrollTop = top;
+          node.scrollLeft = left;
+        }
+        var scrollable = [
+          typeof Element !== 'undefined' ? Element.prototype : null,
+          typeof Window !== 'undefined' ? Window.prototype : null
+        ];
+        for (var p3 = 0; p3 < scrollable.length; p3++) {
+          var proto = scrollable[p3];
+          if (!proto) continue;
+          if (!proto.scrollTo) {
+            Object.defineProperty(proto, 'scrollTo', {
+              value: function (x, y) { scrollToPos(this, x, y); },
+              writable: true,
+              configurable: true
+            });
+          }
+          if (!proto.scrollBy) {
+            Object.defineProperty(proto, 'scrollBy', {
+              value: function (x, y) {
+                var dx = 0;
+                var dy = 0;
+                if (x && typeof x === 'object') {
+                  dx = Number(x.left) || 0;
+                  dy = Number(x.top) || 0;
+                } else {
+                  dx = Number(x) || 0;
+                  dy = Number(y) || 0;
+                }
+                this.scrollLeft = (this.scrollLeft || 0) + dx;
+                this.scrollTop = (this.scrollTop || 0) + dy;
+              },
+              writable: true,
+              configurable: true
+            });
+          }
+        }
       })();
     </script>
     <meta charset="UTF-8" />
